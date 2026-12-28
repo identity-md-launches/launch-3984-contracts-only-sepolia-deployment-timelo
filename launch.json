@@ -1,0 +1,10 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "TimeLockMerkleDropH12",
+      "constructorArgs": []
+    }
+  ],
+  "notes": "TimeLockMerkleDropH12 (TLMD12, totalSupply 0) is Hour 12 of 24 of the Secret Santa (#simsanta) hourly Time-Lock Merkle Drop for cee.wtf, deployed alone on Sepolia with no constructor arguments. Its constants are fixed in the source: DROP_HOUR 12, UNLOCK_AT 1798693200 (2026-12-31 05:00 UTC, inclusive), EXPIRES_AT 1798779600 (2027-01-01 05:00 UTC, exclusive), MERKLE_ROOT 0x5d8f7097e33001feaf93a78fb4b128e1ef8ae1e1dbe6a888103edf38e09b4394 and OWNER 0x293a101C65A367263141E0F354f1c6fCD190CEf3, the launch owner; the factory that deploys it has no role. A claim records one Merkle-proven leaf per index in a packed bitmap, for the caller only: the leaf must be the leaf of (index, msg.sender) and verify against the root. It mints no token, charges no fee and pays out no ETH; there is no pause, proxy or upgrade, and ownership cannot be transferred. The owner has two powers. setLeafEncoding states once, with a witness entry and proof from the real tree, which of six (index, account) hashings the tree uses; until the owner has called it every claim reverts LeafEncodingNotSet, so it should be done before the window opens. sweepAfterExpiry(to) sends any native ETH the contract holds to an address the owner chooses, only at or after EXPIRES_AT."
+}
