@@ -230,6 +230,7 @@ contract TimeLockMerkleDropH12SweepTest is DropFixture {
     function test_Sweep_LeavesClaimRecordsUntouched() public {
         _buildFixtureTree();
         (TimeLockMerkleDropH12 patched,) = _deployWithRoot(fixtureRoot);
+        _configureFixture(patched);
         vm.deal(address(patched), 1 ether);
 
         vm.warp(UNLOCK_AT + 10);

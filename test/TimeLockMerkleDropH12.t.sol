@@ -140,8 +140,29 @@ contract TimeLockMerkleDropH12Test is DropFixture {
         bytes32[] calldata proof
     ) public {
         vm.assume(!MerkleProof.verifyCalldata(proof, PRODUCTION_ROOT, leaf));
+        _forceEncoding(drop, TimeLockMerkleDropH12.LeafEncoding.StandardIndexAccount);
         timestamp = bound(timestamp, UNLOCK_AT, EXPIRES_AT - 1);
         vm.warp(timestamp);
+        vm.expectRevert(TimeLockMerkleDropH12.InvalidProof.selector);
+        drop.claim(index, leaf, proof);
+        assertFalse(drop.isClaimed(index));
+    }
+
+    /// @dev Even the caller's own correctly derived leaf fails without membership in the real tree.
+    function testFuzz_Claim_RevertsInvalidProof_ForOwnLeafNotInTheTree(
+        uint8 encodingSeed,
+        uint256 index,
+        address caller,
+        bytes32[] calldata proof
+    ) public {
+        TimeLockMerkleDropH12.LeafEncoding encoding = TimeLockMerkleDropH12.LeafEncoding(bound(encodingSeed, 1, 6));
+        bytes32 leaf = _referenceLeaf(encoding, index, caller);
+        vm.assume(!MerkleProof.verifyCalldata(proof, PRODUCTION_ROOT, leaf));
+        _forceEncoding(drop, encoding);
+        assertEq(drop.leafFor(index, caller), leaf);
+
+        vm.warp(UNLOCK_AT);
+        vm.prank(caller);
         vm.expectRevert(TimeLockMerkleDropH12.InvalidProof.selector);
         drop.claim(index, leaf, proof);
         assertFalse(drop.isClaimed(index));
@@ -158,44 +179,60 @@ contract TimeLockMerkleDropH12Test is DropFixture {
         assertFalse(drop.verifyLeaf(keccak256("not a leaf"), new bytes32[](3)));
     }
 
-    /// @dev Documented property of `MerkleProof.verify`, which the brief fixes as the only proof
-    /// check: the root verifies against itself with an empty proof (as any inner node does with a
-    /// shortened one). The README lists this under known limitations; this test pins it so the
-    /// behaviour is never mistaken for a regression, and it gives a success-path run on the exact
-    /// production root at both ends of the window.
-    function test_Documented_RootVerifiesAsItsOwnLeaf_AtBothWindowEdges() public {
+    /// @dev Reviewer finding 52ad919b on the unmodified contract and the production root.
+    /// `verifyLeaf` is the brief's membership check, under which the root is its own leaf with an
+    /// empty proof. `claim` refuses it: while the encoding is unset, and under every encoding,
+    /// for any caller, at any index, at both ends of the window.
+    function test_Claim_RootWithEmptyProofNeverClaims_OnProductionRoot() public {
         bytes32[] memory empty = new bytes32[](0);
         assertTrue(drop.verifyLeaf(PRODUCTION_ROOT, empty));
+        uint256[2] memory stamps = [UNLOCK_AT, EXPIRES_AT - 1];
 
-        vm.warp(UNLOCK_AT - 1);
-        vm.expectRevert(TimeLockMerkleDropH12.NotYetUnlocked.selector);
-        drop.claim(1, PRODUCTION_ROOT, empty);
+        for (uint256 t; t < stamps.length; ++t) {
+            vm.warp(stamps[t]);
+            vm.prank(address(0xBAD));
+            vm.expectRevert(TimeLockMerkleDropH12.LeafEncodingNotSet.selector);
+            drop.claim(0, PRODUCTION_ROOT, empty);
+        }
 
+        for (uint256 encoding = 1; encoding <= 6; ++encoding) {
+            TimeLockMerkleDropH12 fresh = new TimeLockMerkleDropH12();
+            _forceEncoding(fresh, TimeLockMerkleDropH12.LeafEncoding(encoding));
+            for (uint256 t; t < stamps.length; ++t) {
+                vm.warp(stamps[t]);
+                for (uint256 index; index < 24; ++index) {
+                    vm.prank(address(0xBAD));
+                    vm.expectRevert(TimeLockMerkleDropH12.InvalidProof.selector);
+                    fresh.claim(index, PRODUCTION_ROOT, empty);
+                    vm.prank(OWNER);
+                    vm.expectRevert(TimeLockMerkleDropH12.InvalidProof.selector);
+                    fresh.claim(index, PRODUCTION_ROOT, empty);
+                    assertFalse(fresh.isClaimed(index));
+                }
+            }
+        }
+    }
+
+    function testFuzz_Claim_RootWithEmptyProofNeverClaims(uint8 encodingSeed, uint256 index, address caller) public {
+        _forceEncoding(drop, TimeLockMerkleDropH12.LeafEncoding(bound(encodingSeed, 1, 6)));
         vm.warp(UNLOCK_AT);
-        drop.claim(1, PRODUCTION_ROOT, empty);
-        assertTrue(drop.isClaimed(1));
-
-        vm.expectRevert(TimeLockMerkleDropH12.AlreadyClaimed.selector);
-        drop.claim(1, PRODUCTION_ROOT, empty);
-
-        vm.warp(EXPIRES_AT - 1);
-        drop.claim(2, PRODUCTION_ROOT, empty);
-        (address claimant, bytes32 leaf, uint64 claimedAt) = drop.claimRecord(2);
-        assertEq(claimant, address(this));
-        assertEq(leaf, PRODUCTION_ROOT);
-        assertEq(claimedAt, EXPIRES_AT - 1);
-
-        vm.warp(EXPIRES_AT);
-        vm.expectRevert(TimeLockMerkleDropH12.DropExpired.selector);
-        drop.claim(3, PRODUCTION_ROOT, empty);
+        vm.prank(caller);
+        vm.expectRevert(TimeLockMerkleDropH12.InvalidProof.selector);
+        drop.claim(index, PRODUCTION_ROOT, new bytes32[](0));
+        assertFalse(drop.isClaimed(index));
     }
 
     // ------------------------------------------------------------------ no extra surface
 
     /// @dev No pause, no ownership transfer, no mint, no upgrade, no root setter, no ERC-20 surface,
-    /// and no fallback that would swallow such calls: each selector reverts even for the owner.
+    /// no way to clear or re-point the leaf encoding, and no fallback that would swallow such
+    /// calls: each selector reverts even for the owner.
     function test_NoPauseUpgradeMintOrAdminSurface() public {
-        string[16] memory signatures = [
+        string[20] memory signatures = [
+            "setLeafEncoding(uint8)",
+            "resetLeafEncoding()",
+            "setOwner(address)",
+            "setWindow(uint256,uint256)",
             "pause()",
             "unpause()",
             "paused()",

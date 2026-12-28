@@ -12,6 +12,9 @@ import {MerkleTreeLib} from "./MerkleTreeLib.sol";
 /// real proofs anyway, `_deployWithRoot` deploys the production contract and rewrites nothing but
 /// the 32-byte `MERKLE_ROOT` literal in its runtime code to the root of a tree built here. Every
 /// other byte under test is the bytecode the launch deploys.
+///
+/// Fixture leaves are issued per `(index, account)` with `LeafEncoding.StandardIndexAccount`; the
+/// owner's one-time `setLeafEncoding` call is made through the real function, with a real witness.
 abstract contract DropFixture is Test {
     uint256 internal constant UNLOCK_AT = 1_798_693_200;
     uint256 internal constant EXPIRES_AT = 1_798_779_600;
@@ -20,6 +23,11 @@ abstract contract DropFixture is Test {
 
     /// @dev Odd on purpose, so the tree has a promoted node and proofs of different lengths.
     uint256 internal constant FIXTURE_LEAVES = 7;
+
+    /// @dev Storage slot of `leafEncoding` (after ReentrancyGuard's status, the bitmap and the records).
+    /// Only used to put the unmodified production contract, whose leaves are unknown here, into
+    /// its configured state for negative tests.
+    uint256 internal constant ENCODING_SLOT = 3;
 
     bytes32[] internal fixtureLeaves;
     bytes32 internal fixtureRoot;
@@ -36,7 +44,81 @@ abstract contract DropFixture is Test {
     }
 
     function _fixtureLeaf(uint256 i) internal pure returns (bytes32) {
-        return keccak256(bytes.concat(keccak256(abi.encode(i, _fixtureAccount(i)))));
+        return _standardLeaf(i, _fixtureAccount(i));
+    }
+
+    /// @dev `LeafEncoding.StandardIndexAccount`, written out independently of the contract.
+    function _standardLeaf(uint256 index, address account) internal pure returns (bytes32) {
+        return keccak256(bytes.concat(keccak256(abi.encode(index, account))));
+    }
+
+    /// @dev Reference implementation of every `LeafEncoding`, independent of the contract.
+    function _referenceLeaf(TimeLockMerkleDropH12.LeafEncoding encoding, uint256 index, address account)
+        internal
+        pure
+        returns (bytes32)
+    {
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.StandardIndexAccount) {
+            return keccak256(abi.encodePacked(keccak256(abi.encode(index, account))));
+        }
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.StandardAccountIndex) {
+            return keccak256(abi.encodePacked(keccak256(abi.encode(account, index))));
+        }
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.PackedIndexAccount) {
+            return keccak256(abi.encodePacked(index, account));
+        }
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.PackedAccountIndex) {
+            return keccak256(abi.encodePacked(account, index));
+        }
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.AbiIndexAccount) {
+            return keccak256(abi.encode(index, account));
+        }
+        if (encoding == TimeLockMerkleDropH12.LeafEncoding.AbiAccountIndex) {
+            return keccak256(abi.encode(account, index));
+        }
+        revert("no reference leaf for Unset");
+    }
+
+    /// @notice The owner's one-time call, through the real function.
+    function _setEncoding(
+        TimeLockMerkleDropH12 target,
+        TimeLockMerkleDropH12.LeafEncoding encoding,
+        uint256 witnessIndex,
+        address witnessAccount,
+        bytes32[] memory witnessProof
+    ) internal {
+        vm.prank(OWNER);
+        target.setLeafEncoding(encoding, witnessIndex, witnessAccount, witnessProof);
+    }
+
+    /// @notice Configure a contract holding the fixture root, with fixture entry 0 as witness.
+    function _configureFixture(TimeLockMerkleDropH12 target) internal {
+        _setEncoding(target, TimeLockMerkleDropH12.LeafEncoding.StandardIndexAccount, 0, _fixtureAccount(0), _proof(0));
+    }
+
+    /// @notice Production bytecode over the tree of `leaves`, configured as StandardIndexAccount
+    /// with the entry `(witnessIndex, witnessAccount)` at position `witnessPosition` as witness.
+    function _deployConfigured(
+        bytes32[] memory leaves,
+        uint256 witnessPosition,
+        uint256 witnessIndex,
+        address witnessAccount
+    ) internal returns (TimeLockMerkleDropH12 patched) {
+        (patched,) = _deployWithRoot(MerkleTreeLib.root(leaves));
+        _setEncoding(
+            patched,
+            TimeLockMerkleDropH12.LeafEncoding.StandardIndexAccount,
+            witnessIndex,
+            witnessAccount,
+            MerkleTreeLib.proof(leaves, witnessPosition)
+        );
+    }
+
+    /// @dev Puts a contract into its configured state without a witness. For the unmodified
+    /// production contract only: no leaf under the production root is known to this repository.
+    function _forceEncoding(TimeLockMerkleDropH12 target, TimeLockMerkleDropH12.LeafEncoding encoding) internal {
+        vm.store(address(target), bytes32(ENCODING_SLOT), bytes32(uint256(encoding)));
+        assertEq(uint256(target.leafEncoding()), uint256(encoding), "leafEncoding slot");
     }
 
     function _proof(uint256 i) internal view returns (bytes32[] memory) {
